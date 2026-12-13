@@ -80,7 +80,7 @@ fn sd_notify_socket(raw: const u8[:], out: u8[>..]&, is_abstract: bool&) -> i64 
     return 1;
 }
 fn sd_notify_encode(
-    ready: bool, reloading: bool, stopping: bool, watchdog: bool,
+    ready:  bool, reloading: bool, stopping: bool, watchdog: bool,
     status: const u8[:], extend_usec: i64, out: u8[>..]&,
 ) -> bool {
     if out.len != 0 || extend_usec < 0 || status.len > 256 { return false; }
