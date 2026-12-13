@@ -33,5 +33,20 @@ fn main() {
         exchange(c, peer);
     }
     let av = args(); if av.len == 3 && av[1] == "--echo" { assert(net_unix::connect_path(c, av[2], 1000) == 0); exchange(c, 0); }
+
+    // Systemd sd_notify, watchdog, and socket activation checks.
+    var sp = str("keep"); var is_abs = false;
+    assert(net_unix::sd_notify_socket("", sp, is_abs) == 0 && sp[..] == "keep");
+    assert(net_unix::sd_notify_socket("/run/systemd/notify", sp, is_abs) == 1 && !is_abs && sp[..] == "/run/systemd/notify");
+    assert(net_unix::sd_notify_socket("@/org/freedesktop/systemd1/notify", sp, is_abs) == 1 && is_abs);
+    assert(net_unix::sd_notify_socket("relative.sock", sp, is_abs) < 0);
+    var msg = str("");
+    assert(net_unix::sd_notify_encode(true, false, false, false, "k3s ready", 0, msg) && msg[..] == "READY=1\nSTATUS=k3s ready\n");
+    msg.clear();
+    assert(!net_unix::sd_notify_encode(true, false, false, false, "ok\nSTOPPING=1", 0, msg) && msg.len == 0);
+    assert(!net_unix::sd_notify_encode(true, false, true, false, "", 0, msg));
+    assert(net_unix::sd_watchdog_interval_ms("30000000", "42", 42) == 30000);
+    assert(net_unix::sd_watchdog_interval_ms("30000000", "99", 42) == 0);
+    assert(net_unix::sd_listen_fds("42", "2", 42) == 2 && net_unix::sd_listen_fds("99", "2", 42) == 0);
     print("E2E OK");
 }

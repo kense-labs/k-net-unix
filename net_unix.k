@@ -61,3 +61,82 @@ fn shutdown_write(c: Channel&) -> i64 {
     if c.fd <= 0 || c.sent_end { return 4; }
     if !net::shutdown_write(c.fd) { return 9; } c.sent_end = true; return 0;
 }
+
+// Systemd sd_notify, WATCHDOG_USEC/PID, and LISTEN_FDS/PID protocol (coreos/go-systemd/v22).
+// Returns: 0=disabled (empty), 1=ok (resolved into out), <0=error (out untouched).
+fn sd_notify_socket(raw: const u8[:], out: u8[>..]&, is_abstract: bool&) -> i64 {
+    if raw.len == 0 { is_abstract = false; return 0; }
+    if raw[0] == '@' {
+        if raw.len < 2 || raw.len > 103 { return -3; }
+        for c in raw[1..] { if c < 32 || c == 127 { return -2; } }
+        out.clear(); out.append(raw); is_abstract = true;
+        return 1;
+    }
+    if raw[0] != '/' { return -1; }
+    var norm = str("");
+    let rc = bind_path(raw, norm);
+    if rc != 0 { return -rc; }
+    out.clear(); out.append(norm); is_abstract = false;
+    return 1;
+}
+fn sd_notify_encode(
+    ready: bool, reloading: bool, stopping: bool, watchdog: bool,
+    status: const u8[:], extend_usec: i64, out: u8[>..]&,
+) -> bool {
+    if out.len != 0 || extend_usec < 0 || status.len > 256 { return false; }
+    if (ready && stopping) || (reloading && stopping) { return false; }
+    for c in status { if c == '\n' || c == '\r' || c == 0 { return false; } }
+    if !ready && !reloading && !stopping && !watchdog && status.len == 0 && extend_usec == 0 { return false; }
+    var buf = str("");
+    if ready { buf.append("READY=1\n"); }
+    if reloading { buf.append("RELOADING=1\n"); }
+    if stopping { buf.append("STOPPING=1\n"); }
+    if watchdog { buf.append("WATCHDOG=1\n"); }
+    if extend_usec > 0 { buf.append("EXTEND_TIMEOUT_USEC="); format(buf, extend_usec); buf.push('\n'); }
+    if status.len > 0 { buf.append("STATUS="); buf.append(status); buf.push('\n'); }
+    out.append(buf);
+    return true;
+}
+// Transport over POSIX Unix stream socket (K stdlib lacks SOCK_DGRAM Unix datagrams).
+fn sd_notify_send_stream(raw_socket: const u8[:], payload: const u8[:], ms: i64) -> i64 {
+    if payload.len == 0 || payload.len > 4096 || ms < 1 || ms > 60000 { return 5; }
+    var path = str(""); var abs = false;
+    let sr = sd_notify_socket(raw_socket, path, abs);
+    if sr == 0 { return 0; }
+    if sr < 0 || abs { return 1; }
+    var ch = Channel { .. };
+    let rc = connect_path(ch, path, ms);
+    if rc != 0 { return rc; }
+    defer close(ch);
+    var sent: i64 = 0;
+    let wrc = write_chunk(ch, payload, sent);
+    if wrc != 0 { return wrc; }
+    let _ = shutdown_write(ch);
+    return 0;
+}
+// Returns: 0=disabled or PID mismatch, >0=watchdog interval in ms, -1=malformed.
+fn sd_watchdog_interval_ms(watchdog_usec: const u8[:], watchdog_pid: const u8[:], current_pid: i64) -> i64 {
+    if current_pid <= 0 { return -1; }
+    if watchdog_usec.len == 0 { return 0; }
+    if watchdog_pid.len > 0 {
+        let wpid, ok = parse_int(watchdog_pid);
+        if !ok || wpid <= 0 { return -1; }
+        if wpid != current_pid { return 0; }
+    }
+    let usec, ok = parse_int(watchdog_usec);
+    if !ok || usec <= 0 { return -1; }
+    let ms = usec / 1000;
+    return if ms == 0 { 1 } else { ms };
+}
+// Returns: 0=not for this PID or disabled, >0=inherited FD count starting at FD 3, -1=malformed.
+fn sd_listen_fds(listen_pid: const u8[:], listen_fds: const u8[:], current_pid: i64) -> i64 {
+    if current_pid <= 0 { return -1; }
+    if listen_pid.len == 0 { return 0; }
+    let lpid, ok = parse_int(listen_pid);
+    if !ok || lpid <= 0 { return -1; }
+    if lpid != current_pid { return 0; }
+    if listen_fds.len == 0 { return 0; }
+    let n, nok = parse_int(listen_fds);
+    if !nok || n < 0 || n > 1024 { return -1; }
+    return n;
+}
